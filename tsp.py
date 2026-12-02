@@ -1,25 +1,10 @@
-"""
-Problème du Voyageur de Commerce (TSP) résolu par trois métaheuristiques :
-    1. Recherche Tabou
-    2. Colonie de Fourmis (ACO - Ant Colony Optimization)
-    3. Essaim Particulaire (PSO - Particle Swarm Optimization, version discrète)
-
-FORMULATION :
-On dispose de 8 villes reliées par des routes (graphe non complet, même
-instance que ex3.py). On cherche un cycle hamiltonien (on visite chaque ville
-une seule fois puis on revient au départ) de longueur minimale.
-Une route inexistante entre deux villes rend le tour invalide (coût infini).
-
-CODAGE :
-Une solution est une permutation des villes, ex : [1, 2, 3, 4, 5, 6, 7, 8].
-La ville 1 est fixée comme ville de départ.
-"""
+# TSP : meme graphe que ex3 (8 villes)
+# resolu avec recherche tabou, colonie de fourmis (ACO) et essaim particulaire (PSO)
+# on part toujours de la ville 1
 
 import random
-import math
 from itertools import permutations
 
-# --- 1. DONNÉES DU PROBLÈME ---
 distances = {
     (1, 2): 14, (1, 3): 15, (1, 8): 17,
     (2, 3): 13, (2, 4): 14, (2, 5): 20, (2, 8): 21,
@@ -30,240 +15,204 @@ distances = {
     (7, 8): 13
 }
 
-villes = [1, 2, 3, 4, 5, 6, 7, 8]
-n = len(villes)
-
-cout = {}
+cost = {}
 for (a, b), d in distances.items():
-    cout[a, b] = d
-    cout[b, a] = d
+    cost[a, b] = d
+    cost[b, a] = d
+
+villes = [1, 2, 3, 4, 5, 6, 7, 8]
+n = 8
+INF = float("inf")
 
 
-def longueur(tour):
-    """Longueur totale du cycle (infini si une route n'existe pas)."""
+def distance(tour):
     total = 0
     for i in range(len(tour)):
-        a, b = tour[i], tour[(i + 1) % len(tour)]
-        if (a, b) not in cout:
-            return float("inf")
-        total += cout[a, b]
+        a = tour[i]
+        b = tour[(i + 1) % len(tour)]
+        if (a, b) not in cost:
+            return INF
+        total += cost[a, b]
     return total
 
 
-def tour_aleatoire_valide():
-    """Construit un tour aléatoire valide (on réessaie jusqu'à en trouver un)."""
+def tour_aleatoire():
+    # on melange jusqu'a avoir un tour possible
     while True:
-        reste = villes[1:]
-        random.shuffle(reste)
-        tour = [1] + reste
-        if longueur(tour) < float("inf"):
-            return tour
+        t = villes[1:]
+        random.shuffle(t)
+        t = [1] + t
+        if distance(t) != INF:
+            return t
 
 
-# --- 2. RECHERCHE TABOU ---
+# ---------------- recherche tabou ----------------
 
-def voisins_2opt(tour):
-    """Voisinage 2-opt : on inverse un segment du tour (la ville 1 reste fixe).
-    Renvoie une liste de (voisin, mouvement)."""
-    result = []
+def voisins(tour):
+    # 2-opt : on inverse le morceau entre i et j
+    res = []
     for i in range(1, n - 1):
         for j in range(i + 1, n):
             v = tour[:i] + tour[i:j + 1][::-1] + tour[j + 1:]
-            if longueur(v) < float("inf"):
-                result.append((v, (i, j)))
-    return result
+            if distance(v) != INF:
+                res.append((v, (i, j)))
+    return res
 
 
-def recherche_tabou(iterations=100, taille_tabou=7):
-    actuelle = tour_aleatoire_valide()
-    meilleure = actuelle[:]
-    liste_tabou = []
-    historique = []
-
-    for _ in range(iterations):
-        candidats = voisins_2opt(actuelle)
-        candidats.sort(key=lambda c: longueur(c[0]))
+def recherche_taboue(nb_iter=100, taille=7):
+    actuelle = tour_aleatoire()
+    meilleure = actuelle.copy()
+    taboue = []
+    hist = []
+    for _ in range(nb_iter):
+        candidats = voisins(actuelle)
+        candidats.sort(key=lambda x: distance(x[0]))
         choisi = None
-        for v, mouvement in candidats:
-            # Critère d'aspiration : un mouvement tabou est accepté s'il bat la meilleure
-            if mouvement not in liste_tabou or longueur(v) < longueur(meilleure):
-                choisi = (v, mouvement)
+        for v, mvt in candidats:
+            # aspiration : si c'est mieux que la meilleure on accepte meme si tabou
+            if mvt not in taboue or distance(v) < distance(meilleure):
+                choisi = (v, mvt)
                 break
         if choisi is None:
             break
-
-        actuelle, mouvement = choisi
-        liste_tabou.append(mouvement)
-        if len(liste_tabou) > taille_tabou:
-            liste_tabou.pop(0)
-
-        if longueur(actuelle) < longueur(meilleure):
-            meilleure = actuelle[:]
-        historique.append(longueur(meilleure))
-
-    return meilleure, longueur(meilleure), historique
+        actuelle, mvt = choisi
+        taboue.append(mvt)
+        if len(taboue) > taille:
+            taboue.pop(0)
+        if distance(actuelle) < distance(meilleure):
+            meilleure = actuelle.copy()
+        hist.append(distance(meilleure))
+    return meilleure, distance(meilleure), hist
 
 
-# --- 3. COLONIE DE FOURMIS (ACO) ---
+# ---------------- colonie de fourmis ----------------
+# alpha = poids pheromone, beta = poids visibilite (1/d), rho = evaporation
 
-def colonie_fourmis(nb_fourmis=20, iterations=100, alpha=1.0, beta=2.0,
-                    evaporation=0.5, Q=100):
-    """
-    alpha : importance de la phéromone
-    beta  : importance de la visibilité (1 / distance)
-    evaporation : taux d'évaporation rho
-    Q : quantité de phéromone déposée par une fourmi
-    """
-    pheromone = {arc: 1.0 for arc in cout}
-    meilleure, meilleure_long = None, float("inf")
-    historique = []
+def aco(nb_fourmis=20, nb_iter=100, alpha=1, beta=2, rho=0.5, Q=100):
+    tau = {}
+    for arc in cost:
+        tau[arc] = 1.0
+    meilleure = None
+    best = INF
+    hist = []
 
-    for _ in range(iterations):
+    for _ in range(nb_iter):
         tours = []
-        for _ in range(nb_fourmis):
+        for f in range(nb_fourmis):
             tour = [1]
-            non_visitees = set(villes[1:])
-            while non_visitees:
-                courante = tour[-1]
-                # On ne peut aller que vers une ville reliée par une route
-                possibles = [v for v in non_visitees if (courante, v) in cout]
-                if not possibles:
-                    break  # fourmi bloquée
-                poids = [(pheromone[courante, v] ** alpha) *
-                         ((1.0 / cout[courante, v]) ** beta) for v in possibles]
-                # Choix probabiliste (roulette)
-                suivante = random.choices(possibles, weights=poids)[0]
-                tour.append(suivante)
-                non_visitees.remove(suivante)
-
-            L = longueur(tour) if len(tour) == n else float("inf")
-            if L < float("inf"):
+            reste = villes[1:]
+            while reste:
+                x = tour[-1]
+                possibles = [v for v in reste if (x, v) in cost]
+                if len(possibles) == 0:
+                    break  # la fourmi est bloquee
+                p = [tau[x, v] ** alpha * (1 / cost[x, v]) ** beta for v in possibles]
+                y = random.choices(possibles, weights=p)[0]
+                tour.append(y)
+                reste.remove(y)
+            if len(tour) == n and distance(tour) != INF:
+                L = distance(tour)
                 tours.append((tour, L))
-                if L < meilleure_long:
-                    meilleure, meilleure_long = tour[:], L
+                if L < best:
+                    best = L
+                    meilleure = tour.copy()
 
-        # Évaporation
-        for arc in pheromone:
-            pheromone[arc] *= (1 - evaporation)
-        # Dépôt de phéromone par chaque fourmi ayant trouvé un tour valide
+        # evaporation puis depot
+        for arc in tau:
+            tau[arc] = (1 - rho) * tau[arc]
         for tour, L in tours:
             for i in range(n):
                 a, b = tour[i], tour[(i + 1) % n]
-                pheromone[a, b] += Q / L
-                pheromone[b, a] += Q / L
+                tau[a, b] += Q / L
+                tau[b, a] += Q / L
+        hist.append(best)
 
-        historique.append(meilleure_long)
-
-    return meilleure, meilleure_long, historique
+    return meilleure, best, hist
 
 
-# --- 4. ESSAIM PARTICULAIRE (PSO DISCRET) ---
-# Pour une permutation, la "vitesse" est une suite d'échanges (swaps).
-#   - position - position'  = suite de swaps qui transforme position' en position
-#   - c * vitesse           = on garde chaque swap avec une probabilité c
-#   - position + vitesse    = on applique les swaps à la position
+# ---------------- essaim particulaire ----------------
+# version discrete : la vitesse c'est une liste de swaps
+# x - y  -> les swaps pour passer de y a x
+# c * v  -> on garde chaque swap avec une proba c
 
-def difference(cible, source):
-    """Suite de swaps qui transforme source en cible."""
-    s = source[:]
-    swaps = []
+def swaps(cible, source):
+    s = source.copy()
+    res = []
     for i in range(n):
         if s[i] != cible[i]:
             j = s.index(cible[i])
-            swaps.append((i, j))
+            res.append((i, j))
             s[i], s[j] = s[j], s[i]
-    return swaps
+    return res
 
 
-def appliquer(position, vitesse):
-    p = position[:]
-    for i, j in vitesse:
-        p[i], p[j] = p[j], p[i]
-    return p
+def appliquer(x, v):
+    x = x.copy()
+    for i, j in v:
+        x[i], x[j] = x[j], x[i]
+    return x
 
 
-def essaim_particulaire(nb_particules=30, iterations=100, w=0.5, c1=0.7, c2=0.9):
-    """
-    w  : inertie (probabilité de garder un swap de l'ancienne vitesse)
-    c1 : coefficient cognitif (attirance vers la meilleure position personnelle)
-    c2 : coefficient social   (attirance vers la meilleure position globale)
-    """
-    positions = [tour_aleatoire_valide() for _ in range(nb_particules)]
-    vitesses = [[] for _ in range(nb_particules)]
-    pbest = [p[:] for p in positions]
-    gbest = min(pbest, key=longueur)[:]
-    historique = []
+def pso(nb_part=30, nb_iter=100, w=0.5, c1=0.7, c2=0.9):
+    X = [tour_aleatoire() for _ in range(nb_part)]
+    V = [[] for _ in range(nb_part)]
+    pbest = [x.copy() for x in X]
+    gbest = min(pbest, key=distance).copy()
+    hist = []
 
-    for _ in range(iterations):
-        for k in range(nb_particules):
-            v = [s for s in vitesses[k] if random.random() < w]
-            v += [s for s in difference(pbest[k], positions[k]) if random.random() < c1]
-            v += [s for s in difference(gbest, positions[k]) if random.random() < c2]
-            # Petite perturbation aléatoire pour garder de la diversité
+    for _ in range(nb_iter):
+        for k in range(nb_part):
+            v = [s for s in V[k] if random.random() < w]
+            v += [s for s in swaps(pbest[k], X[k]) if random.random() < c1]
+            v += [s for s in swaps(gbest, X[k]) if random.random() < c2]
             if random.random() < 0.1:
+                # un swap au hasard sinon tout le monde converge trop vite
                 i, j = random.sample(range(1, n), 2)
                 v.append((i, j))
+            V[k] = v
+            X[k] = appliquer(X[k], v)
+            # remettre la ville 1 au debut (c'est le meme cycle)
+            d = X[k].index(1)
+            X[k] = X[k][d:] + X[k][:d]
 
-            vitesses[k] = v
-            positions[k] = appliquer(positions[k], v)
-            # On garde la ville 1 en tête (même cycle, juste décalé)
-            d = positions[k].index(1)
-            positions[k] = positions[k][d:] + positions[k][:d]
+            if distance(X[k]) < distance(pbest[k]):
+                pbest[k] = X[k].copy()
+                if distance(pbest[k]) < distance(gbest):
+                    gbest = pbest[k].copy()
+        hist.append(distance(gbest))
 
-            if longueur(positions[k]) < longueur(pbest[k]):
-                pbest[k] = positions[k][:]
-                if longueur(pbest[k]) < longueur(gbest):
-                    gbest = pbest[k][:]
-
-        historique.append(longueur(gbest))
-
-    return gbest, longueur(gbest), historique
+    return gbest, distance(gbest), hist
 
 
-# --- 5. SOLUTION EXACTE (pour vérifier) ---
-
+# pour verifier : on teste toutes les permutations (7! = 5040 c'est rapide)
 def force_brute():
-    meilleure, meilleure_long = None, float("inf")
-    for perm in permutations(villes[1:]):
-        tour = [1] + list(perm)
-        L = longueur(tour)
-        if L < meilleure_long:
-            meilleure, meilleure_long = tour, L
-    return meilleure, meilleure_long
+    best_t, best = None, INF
+    for p in permutations(villes[1:]):
+        t = [1] + list(p)
+        if distance(t) < best:
+            best_t, best = t, distance(t)
+    return best_t, best
 
 
-# --- 6. EXÉCUTION ET COMPARAISON ---
+t, opt = force_brute()
+print("optimum :", t, opt)
 
-def afficher(tour):
-    return " -> ".join(map(str, tour + [tour[0]]))
+t1, d1, h1 = recherche_taboue()
+t2, d2, h2 = aco()
+t3, d3, h3 = pso()
+print("tabou :", t1, d1)
+print("aco   :", t2, d2)
+print("pso   :", t3, d3)
 
-
-if __name__ == "__main__":
-    opt_tour, opt = force_brute()
-    print(f"Optimum exact (force brute) : {opt}  |  {afficher(opt_tour)}\n")
-
-    resultats = {
-        "Recherche Tabou": recherche_tabou(),
-        "Colonie de fourmis (ACO)": colonie_fourmis(),
-        "Essaim particulaire (PSO)": essaim_particulaire(),
-    }
-
-    for nom, (tour, L, _) in resultats.items():
-        statut = "optimal" if L == opt else f"écart {L - opt}"
-        print(f"{nom:28s}: {L}  ({statut})  |  {afficher(tour)}")
-
-    try:
-        import matplotlib.pyplot as plt
-        plt.figure(figsize=(8, 5))
-        for nom, (_, _, hist) in resultats.items():
-            plt.plot(hist, linewidth=2, label=nom)
-        plt.axhline(opt, color="gray", linestyle="--", label="Optimum")
-        plt.title("TSP : convergence des métaheuristiques")
-        plt.xlabel("Itérations")
-        plt.ylabel("Longueur du meilleur tour")
-        plt.legend()
-        plt.grid(True)
-        plt.savefig("tsp_convergence.png")
-        plt.show()
-    except ImportError:
-        print("\n[INFO] matplotlib n'est pas installé, le graphique n'a pas pu être généré.")
+try:
+    import matplotlib.pyplot as plt
+    plt.plot(h1, label="tabou")
+    plt.plot(h2, label="aco")
+    plt.plot(h3, label="pso")
+    plt.axhline(opt, color="gray", linestyle="--", label="optimum")
+    plt.xlabel("iterations")
+    plt.ylabel("distance")
+    plt.legend()
+    plt.show()
+except ImportError:
+    pass
